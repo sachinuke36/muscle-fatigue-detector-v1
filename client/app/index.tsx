@@ -1,77 +1,171 @@
-import { useEffect, useState } from "react";
-import { View, Text, StyleSheet, Button, Vibration } from "react-native";
+import React, { useEffect, useState } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  Vibration,
+  Button,
+} from "react-native";
 import { socket } from "../services/socket";
+import EmgGraph from "../components/EmgGraph";
 
-const VIBRATION_PATTERN = [0, 500, 300]; // vibrate 500ms, pause 300ms, repeat
+interface EmgSampleEvent {
+  samples: number[];
+  rms: number[];
+}
+
+const VIBRATION_PATTERN = [0, 500, 300];
 
 export default function HomeScreen() {
-  const [rms, setRms] = useState(0);
-  const [fatigue, setFatigue] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState<boolean>(false);
+  const [streaming, setStreaming] = useState(true);
+
+
+  // 4-channel RMS
+  const [rms, setRms] = useState<number[]>([0, 0, 0, 0]);
+
+  // channel fatigue flags
+  const [channelFatigue, setChannelFatigue] = useState<boolean[]>([
+    false,
+    false,
+    false,
+    false,
+  ]);
+
+  // global fatigue
+  const [globalFatigue, setGlobalFatigue] = useState<boolean>(false);
+
+  // graph buffers
+  const [graphData, setGraphData] = useState<number[][]>([
+    Array(200).fill(0),
+    Array(200).fill(0),
+    Array(200).fill(0),
+    Array(200).fill(0),
+  ]);
 
   useEffect(() => {
     socket.on("connect", () => setConnected(true));
     socket.on("disconnect", () => setConnected(false));
 
-    socket.on("emgSample", (data) => setRms(data.rms));
+    socket.on("emgSample", (data: EmgSampleEvent) => {
+      setRms(data.rms);
 
-    socket.on("fatigueAlert", () => {
-      setFatigue(true);
-      Vibration.vibrate(VIBRATION_PATTERN, true); // 🔥 start infinite vibration
+      // update graph buffers
+      setGraphData((prev) =>
+        prev.map((arr, ch) => {
+          const updated = [...arr.slice(1), data.samples[ch]];
+          return updated;
+        })
+      );
     });
 
-    socket.on("fatigueClear", () => {
-      setFatigue(false);
-      Vibration.cancel(); // 🛑 stop vibration
+    socket.on("fatigueAlert", ({ channel }: { channel: number }) => {
+      setChannelFatigue((prev) => {
+        const updated = [...prev];
+        updated[channel] = true;
+        return updated;
+      });
+    });
+
+    socket.on("fatigueClear", ({ channel }: { channel: number }) => {
+      setChannelFatigue((prev) => {
+        const updated = [...prev];
+        updated[channel] = false;
+        return updated;
+      });
+    });
+
+    socket.on("fatigueAlertGlobal", () => {
+      setGlobalFatigue(true);
+      Vibration.vibrate(VIBRATION_PATTERN, true);
+    });
+
+    socket.on("fatigueClearGlobal", () => {
+      setGlobalFatigue(false);
+      Vibration.cancel();
     });
 
     return () => {
-      socket.off("emgSample");
-      socket.off("fatigueAlert");
-      socket.off("fatigueClear");
+      socket.removeAllListeners();
       Vibration.cancel();
     };
   }, []);
 
+  
   return (
-    <View style={styles.container}>
-      <Text style={styles.heading}>💪 EMG Fatigue Monitor</Text>
+    <ScrollView style={{ flex: 1 }}>
+      <View style={styles.container}>
+        <Text style={styles.heading}>💪 Muscle Fatigue Monitor</Text>
 
-      <Text style={{ fontSize: 16 }}>
-        Socket: {connected ? "🟢 Connected" : "🔴 Disconnected"}
-      </Text>
+        <Text style={styles.connection}>
+          {connected ? "🟢 Connected" : "🔴 Disconnected"}
+        </Text>
 
-      <Text style={styles.metric}>RMS: {rms.toFixed(3)}</Text>
+        <Text
+          style={[
+            styles.globalStatus,
+            { color: globalFatigue ? "red" : "green" },
+          ]}
+        >
+          {globalFatigue ? "🔥 GLOBAL FATIGUE DETECTED" : "Normal"}
+        </Text>
 
-      <Text style={[styles.status, { color: fatigue ? "red" : "green" }]}>
-        {fatigue ? "⚠️ Fatigue Detected" : "Normal"}
-      </Text>
+       <Button
+  title={streaming ? "⏸ Stop Readings" : "▶ Start Readings"}
+  onPress={() => {
+    if (streaming) {
+      // ---- STOP ----
+      socket.emit("stopStream");
+      setStreaming(false);
 
-      <Button title="Disconnect" onPress={() => socket.disconnect()} />
-    </View>
+      // STOP vibration + reset fatigue
+      Vibration.cancel();
+      setGlobalFatigue(false);
+      setChannelFatigue([false, false, false, false]);
+    } else {
+      // ---- START ----
+      socket.emit("startStream");
+      setStreaming(true);
+    }
+  }}
+/>
+
+
+
+        {graphData.map((data, index) => (
+          <EmgGraph
+            key={index}
+            data={data}
+            channel={index}
+            fatigued={channelFatigue[index]}
+          />
+        ))}
+      </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20,
+    paddingTop: 40,
+    paddingHorizontal: 15,
   },
   heading: {
-    fontSize: 24,
+    fontSize: 26,
     fontWeight: "bold",
-    marginBottom: 20,
+    marginBottom: 10,
+    textAlign: "center",
   },
-  metric: {
-    marginTop: 20,
-    fontSize: 20,
-    fontWeight: "500",
+  connection: {
+    textAlign: "center",
+    fontSize: 16,
+    marginBottom: 10,
   },
-  status: {
-    marginTop: 10,
+  globalStatus: {
+    textAlign: "center",
     fontSize: 22,
-    fontWeight: "600",
+    fontWeight: "900",
+    marginBottom: 20,
   },
 });
