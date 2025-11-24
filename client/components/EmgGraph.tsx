@@ -10,7 +10,7 @@ interface EmgGraphProps {
 
 export default function EmgGraph({ data, channel, fatigued }: EmgGraphProps) {
   const width = 320;
-  const height = 100;
+  const height = 50;
 
   // auto-scale based on live data
   const maxVal = Math.max(...data, 0.01);  // avoid divide by zero
